@@ -402,3 +402,181 @@ replace_with_lookup <- function(x) {
   ifelse(is.na(x), x, lookup_tbl$new_id[m])
 }
 
+## Function to fill gaps in meteorological data using nearby stations
+fill_meteo_gaps <- function(meteo_lst, verbose = TRUE) {
+
+  vars     <- c("PCP", "SLR", "TMP_MAX", "TMP_MIN", "RELHUM", "WNDSPD")
+  data_ids <- names(meteo_lst$data)
+  stations <- meteo_lst$stations
+
+  is_bad <- function(x) is.na(x) | (!is.na(x) & x == -99)
+
+  # Compress a vector of dates into "YYYY-MM-DD – YYYY-MM-DD" period strings
+  date_periods <- function(dates) {
+    if (length(dates) == 0) return(character(0))
+    dates <- sort(dates)
+    gaps  <- c(TRUE, diff(as.integer(dates)) > 1)
+    grp   <- cumsum(gaps)
+    tapply(dates, grp, function(d) {
+      if (length(d) == 1) format(d, "%Y-%m-%d")
+      else paste(format(min(d), "%Y-%m-%d"), "–", format(max(d), "%Y-%m-%d"),
+                 sprintf("(%d days)", length(d)))
+    })
+  }
+
+  # Distance matrix
+  ids_in_stn <- stations$ID[stations$ID %in% data_ids]
+  coords     <- sf::st_coordinates(stations[stations$ID %in% ids_in_stn, ])
+  rownames(coords) <- ids_in_stn
+  dist_mat   <- as.matrix(dist(coords))
+  rownames(dist_mat) <- colnames(dist_mat) <- ids_in_stn
+
+  get_donors <- function(id) {
+    others  <- data_ids[data_ids != id]
+    if (id %in% ids_in_stn) {
+      known   <- intersect(others, ids_in_stn)
+      unknown <- setdiff(others, ids_in_stn)
+      c(names(sort(dist_mat[id, known])), unknown)
+    } else {
+      others
+    }
+  }
+
+  all_unfilled <- list()   # collect unfilled across everything
+
+  for (id in data_ids) {
+    donors       <- get_donors(id)
+    id_has_issues <- FALSE
+
+    for (v in vars) {
+      if (!v %in% names(meteo_lst$data[[id]])) next
+
+      vals <- meteo_lst$data[[id]][[v]][[v]]
+      if (!any(is_bad(vals))) next
+
+      dates_target <- meteo_lst$data[[id]][[v]]$DATE
+      valid_donors <- donors[vapply(donors,
+                                    function(d) v %in% names(meteo_lst$data[[d]]), logical(1))]
+
+      donor_log <- list()   # donor_id -> vector of filled dates
+
+      for (donor_id in valid_donors) {
+        cur  <- meteo_lst$data[[id]][[v]][[v]]
+        bad  <- is_bad(cur)
+        if (!any(bad)) break
+
+        donor_df   <- meteo_lst$data[[donor_id]][[v]]
+        idx        <- match(dates_target, donor_df$DATE)
+        donor_vals <- donor_df[[v]][idx]
+
+        fill_here  <- bad & !is_bad(donor_vals)
+        if (!any(fill_here)) next
+
+        meteo_lst$data[[id]][[v]][[v]][fill_here] <- donor_vals[fill_here]
+        donor_log[[donor_id]] <- dates_target[fill_here]
+      }
+
+      # Remaining unfilled
+      still_bad   <- is_bad(meteo_lst$data[[id]][[v]][[v]])
+      unfilled_dt <- dates_target[still_bad]
+
+      if (!verbose) next
+      if (length(donor_log) == 0 && length(unfilled_dt) == 0) next
+
+      if (!id_has_issues) { cat(sprintf("\n── %s ──\n", id)); id_has_issues <- TRUE }
+      cat(sprintf("  %s:\n", v))
+
+      for (donor_id in names(donor_log)) {
+        periods <- date_periods(donor_log[[donor_id]])
+        cat(sprintf("    from %-6s : %s\n", donor_id, periods[1]))
+        if (length(periods) > 1)
+          for (p in periods[-1]) cat(sprintf("    %13s  %s\n", "", p))
+      }
+
+      if (length(unfilled_dt) > 0) {
+        periods <- date_periods(unfilled_dt)
+        cat(sprintf("    *** UNFILLED (%d days): %s\n", length(unfilled_dt), periods[1]))
+        if (length(periods) > 1)
+          for (p in periods[-1]) cat(sprintf("    %22s%s\n", "", p))
+        all_unfilled[[paste(id, v)]] <- data.frame(
+          ID = id, Variable = v, Date = unfilled_dt)
+      }
+    }
+  }
+
+  # Final summary of all unfilled
+  if (length(all_unfilled) > 0) {
+    cat("\n══════════════════════════════════════\n")
+    cat("SUMMARY: dates that could NOT be filled\n")
+    cat("══════════════════════════════════════\n")
+    uf <- do.call(rbind, all_unfilled)
+    print(uf, row.names = FALSE)
+  } else if (verbose) {
+    cat("\n✓ All missing values filled successfully.\n")
+  }
+
+  meteo_lst
+}
+
+## Function to write meteorological data into .sta and .txt files for use in hydrological models
+write_meteo_files <- function(meteo_lst,
+                              output_path,
+                              filter_out = integer(0)) {
+
+  stn     <- meteo_lst$stations
+  int_ids <- as.integer(sub("ID", "", stn$ID))
+  coords  <- sf::st_coordinates(stn)
+
+  # ── 1. .sta file ──────────────────────────────────────────────
+  sta_df <- data.frame(
+    ID   = int_ids,
+    Name = iconv(stn$Name, to = "ASCII//TRANSLIT"),
+    Lon  = coords[, 1],
+    Lat  = coords[, 2]
+  )
+  sta_df <- sta_df[!sta_df$ID %in% filter_out, ]
+
+  write.table(sta_df,
+              file      = file.path(output_path, "weatherdata_new.sta"),
+              sep       = "\t",
+              row.names = FALSE,
+              quote     = FALSE)
+
+  # ── 2. .txt file ──────────────────────────────────────────────
+  header <- paste("Station", "Date", "T", "Tmin", "Tmax",
+                  "Prec", "W10", "RHUM", "Solar", sep = "\t")
+  units  <- paste("", "degC", "degC", "degC",
+                  "mm/day", "m/s", "%", "MJ/m2/day", sep = "\t")
+
+  fv <- function(x, d = 1) ifelse(is.na(x), "",
+                                  formatC(round(x, d), format = "f", digits = d))
+
+  n_days <- nrow(meteo_lst$data[[1]][[1]])   # ← date count from outside lapply
+
+  data_lines <- unlist(lapply(stn$ID, function(id_name) {
+    int_id <- as.integer(sub("ID", "", id_name))
+    if (int_id %in% filter_out)              return(NULL)
+    if (!id_name %in% names(meteo_lst$data)) return(NULL)
+
+    d     <- meteo_lst$data[[id_name]]
+    dates <- d$PCP$DATE
+
+    paste(int_id,
+          format(dates, "%Y.%m.%d"),
+          fv((d$TMP_MAX$TMP_MAX + d$TMP_MIN$TMP_MIN) / 2),
+          fv(d$TMP_MIN$TMP_MIN),
+          fv(d$TMP_MAX$TMP_MAX),
+          fv(d$PCP$PCP),
+          fv(d$WNDSPD$WNDSPD),
+          fv(d$RELHUM$RELHUM * 100),
+          fv(d$SLR$SLR),
+          sep = "\t")
+  }))
+
+  writeLines(c(header, units, data_lines),
+             file.path(output_path, "weatherdata_new.txt"))
+
+  cat(sprintf("Wrote .sta : %d stations\n", nrow(sta_df)))
+  cat(sprintf("Wrote .txt : %d stations × %d days = %d rows\n",
+              nrow(sta_df), n_days, length(data_lines)))
+}

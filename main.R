@@ -239,12 +239,38 @@ write_in_table(pl_con, "catchments", "watertransfer", transfer_pl, table_constra
 ## 7) landuse.landuse_swat_raster_lookup -----
 ## >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
-lu_pl_lookup <- read.csv(paste0(data_path, "LU/lookup.csv"), header = TRUE) |>
+lu_pl_lookup <- read.csv(paste0(data_path, "LU/lookup.csv"), sep = ";", header = TRUE) |>
   rename(swatcode = lu_SWATcode,
          raster_id = gridCode) |>
   select(swatcode, raster_id) |>
   mutate(swatcode = toupper(swatcode),
          raster_id = as.integer64(raster_id))
+
+# plant_plt <- load_table(lt_con, "management", "plant_plt")
+# lu_pl_lookup[!lu_pl_lookup$swatcode %in% plant_plt$name,]
+
+lu_pl_lookup_new <- lu_pl_lookup |>
+  distinct(swatcode) |>
+  mutate(raster_id = as.integer64(seq_along(swatcode)))
+
+# reclass_m <- lu_pl_lookup |>
+#   left_join(lu_pl_lookup_new, by = "swatcode") |>
+#   select(swatcode, old = raster_id.x, new = raster_id.y) |>
+#   mutate(old = as.integer(old),
+#          new = as.integer(new))
+#
+# r <- rast(paste0(data_path, "LU/lu26codeSWAT5m.tif"))
+# reclass_m <- as.matrix(reclass_m[, c("old", "new")])
+# r_new <- classify(r, reclass_m, others = NULL)
+#
+# # Resample lu_recl to match exactly the drainage raster
+# r_ref <- rast(paste0(data_path, "Drainage/drainage.tif"))
+# r_new_aligned <- resample(r_new, r_ref, method = "near")  # "near" = nearest neighbour for categorical
+#
+# writeRaster(r_new_aligned,
+#             paste0(data_path, "LU/lu_recl.tif"),
+#             datatype  = "INT1U",   # unsigned 8-bit int, fits 1–23
+#             overwrite = TRUE)
 
 # lu_lt_landuse_swat_raster_lookup <- load_table(lt_con, "landuse", "landuse_swat_raster_lookup")
 # compare_columns(lu_lt_landuse_swat_raster_lookup, lu_pl_lookup)
@@ -254,8 +280,8 @@ table_constraint <- "
   raster_id BIGINT
 "
 
-# DBI::dbRemoveTable(pl_con, DBI::Id(schema = "landuse", table = "landuse_swat_raster_lookup"))
-write_in_table(pl_con, "landuse", "landuse_swat_raster_lookup", lu_pl_lookup,
+DBI::dbRemoveTable(pl_con, DBI::Id(schema = "landuse", table = "landuse_swat_raster_lookup"))
+write_in_table(pl_con, "landuse", "landuse_swat_raster_lookup", lu_pl_lookup_new,
                table_constraint = table_constraint)
 
 ## >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -267,6 +293,41 @@ lu_pl_landusegroup_raster_lookup <- data.frame(
   raster_id = 1:7
 ) |>
   mutate(raster_id = as.integer64(raster_id))
+
+# reclass_group <- matrix(c(
+#   #  from  to   swatcode → group
+#   1,    1,   # AGRC → Agricultural
+#   2,    4,   # BROS → Pasture
+#   3,    4,   # WPAS → Pasture
+#   4,    3,   # FRSD → Forest
+#   5,    3,   # FRSE → Forest
+#   6,    3,   # FRST → Forest
+#   7,    1,   # ORCD → Agricultural
+#   8,    5,   # URHD → Urban
+#   9,    5,   # URLD → Urban
+#   10,    5,   # URMD → Urban
+#   11,    6,   # WATR → Water
+#   12,    7,   # WETL → Wetland
+#   13,    7,   # WETF → Wetland
+#   14,    1,   # BARL → Agricultural
+#   15,    1,   # BWHT → Agricultural
+#   16,    1,   # CANP → Agricultural
+#   17,    1,   # CORN → Agricultural
+#   18,    1,   # PEAS → Agricultural
+#   19,    1,   # OATS → Agricultural
+#   20,    1,   # POTA → Agricultural
+#   21,    1,   # RYE  → Agricultural
+#   22,    1,   # WTRC → Agricultural
+#   23,    1    # WWHT → Agricultural
+# ), ncol = 2, byrow = TRUE)
+#
+
+# r_new <- rast(paste0(data_path, "LU/lu_recl.tif"))
+# r_group <- classify(r_new, reclass_group, others = NULL)
+# writeRaster(r_group,
+#             paste0(data_path, "LU/lu_group.tif"),
+#             datatype  = "INT1U",   # fits 1–7
+#             overwrite = TRUE)
 
 # lu_lt_landusegroup_raster_lookup <- load_table(lt_con, "landuse", "landusegroup_raster_lookup")
 # compare_columns(lu_lt_landusegroup_raster_lookup, lu_pl_landusegroup_raster_lookup)
@@ -1097,6 +1158,8 @@ write_in_table(pl_con, "lup", "lup_table2", lup.lup_table1_pl, table_constraint 
 
 plant_plt <- load_table(lt_con, "management", "plant_plt")
 
+lu_pl_lookup$swatcode[!lu_pl_lookup$swatcode %in% plant_plt$name]
+
 table_constraints  <- "
     index BIGINT PRIMARY KEY,
     id BIGINT,
@@ -1270,15 +1333,15 @@ write_in_table(pl_con, "management", "landuse_properties", landuse_properties,
 ## >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 # Read station metadata
-sta <- read.delim(paste0(data_path, "Meteo/finalForSWAT/weatherdata.sta"), sep = "\t")
+sta <- read.delim(paste0(data_path, "Meteo/weatherdata.sta"), sep = "\t")
 # Columns: ID, Name, Lon, Lat  (coordinates in EPSG:2180)
 
-filter_out <- c(9, 11, 14,23) # Too far
+# filter_out <- c(9, 11, 14,23) # Too far
 
 stations_sf <- sta |>
   mutate(Elevation = 0) |>          # elevation not in your data → set to 0
   st_as_sf(coords = c("Lon", "Lat"), crs = 2180) |>
-  filter(!ID %in% filter_out) |>
+  # filter(!ID %in% filter_out) |>
   mutate(ID = paste0("ID", ID))
 
 # mapview::mapview(stations_sf)
@@ -1286,7 +1349,7 @@ stations_sf <- sta |>
 # Read daily weather data
 # Skip the units row (row 2 in the file)
 txt <- read.delim(
-  paste0(data_path, "Meteo/finalForSWAT/weatherdata.txt"),
+  paste0(data_path, "Meteo/weatherdata.txt"),
   sep      = "\t",
   skip     = 1,                     # skip units row
   col.names = c("Station", "DATE", "T", "TMP_MIN", "TMP_MAX",
@@ -1294,7 +1357,7 @@ txt <- read.delim(
 ) |>
   mutate(DATE = as.Date(DATE, format = "%Y.%m.%d")) |>
   select(-T)  |> # mean T not needed by prepare_wgn
-  filter(!Station %in% filter_out) |>
+  # filter(!Station %in% filter_out) |>
   mutate(Station = paste0("ID", Station)) |>
   mutate(RELHUM = ifelse(RELHUM > 1, RELHUM/100, RELHUM)) # Cap relative humidity at 100%)
 
@@ -1312,11 +1375,12 @@ data_list <- split(txt, txt$Station) |>
   })
 
 # Assemble and run
-meteo_lst <- list(data = data_list, stations = stations_sf)
+meteo_lst <- list(data = data_list, stations = stations_sf) |>
+  fill_meteo_gaps()
 wgn_result <- prepare_wgn(meteo_lst)
 
 
-output_path <- paste0(data_path, "Meteo/finalForSWAT/")
+output_path <- paste0(data_path, "Meteo/")
 # Write wgn.sta
 wgn_result$wgn_st |>
   select(id = ID, name = NAME, lat = LAT, lon = LONG, elev = ELEVATION, rain_yrs = RAIN_YRS) |>
@@ -1346,19 +1410,7 @@ wgn_result$wgn_data |>
 wgn_result$wgn_data |>
   filter(if_any(everything(), is.na))
 
-sta |>
-  filter(!ID %in% filter_out) |>
-  mutate(Name = iconv(Name, to = "ASCII//TRANSLIT")) |>
-  write.table(paste0(output_path, "weatherdata_new.sta"), sep = "\t", row.names = FALSE, quote = FALSE)
-
-raw_lines <- readLines(paste0(data_path, "Meteo/finalForSWAT/weatherdata.txt"))
-
-filtered_lines <- c(
-  raw_lines[1:2],  # header + units rows
-  raw_lines[-(1:2)][!as.integer(sub("\t.*", "", raw_lines[-(1:2)])) %in% filter_out]
-)
-
-writeLines(filtered_lines, paste0(output_path, "weatherdata_new.txt"))
+write_meteo_files(meteo_lst, output_path)
 
 ## >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 ## 25) obs.statpcp -----
@@ -1378,7 +1430,6 @@ annual_pcp <- txt |>
 
 # Build statpcp_pl — all 20 active stations, join_count = 1
 statpcp_pl <- sta |>
-  filter(!ID %in% filter_out) |>
   arrange(ID) |>
   left_join(annual_pcp, by = "ID") |>
   mutate(
