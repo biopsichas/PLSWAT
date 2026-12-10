@@ -7,8 +7,10 @@ library(rpostgis)
 library(terra)
 library(exactextractr)
 library(SWATprepR)
-
 source("function.R")
+
+library(bit64)
+
 
 ## Defining SWAT LT database connection
 lt_con <- tryCatch(

@@ -209,6 +209,14 @@ write_in_table <- function(con, schema, table, df,
   # Initialize variable
   colname <- NULL
 
+  # Drop existing table if overwrite requested (before any CREATE or INSERT)
+  if (overwrite) {
+    if (DBI::dbExistsTable(con, DBI::Id(schema = schema, table = table))) {
+      DBI::dbRemoveTable(con, DBI::Id(schema = schema, table = table))
+      message(sprintf("ⓘ Table '%s.%s' dropped for overwrite.", schema, table))
+    }
+  }
+
   # If table_constraint is provided → create table manually
   if (!is.null(table_constraint)) {
     sql <- sprintf(
