@@ -1089,6 +1089,7 @@ write_in_table(pl_con, "management", "urban_urb", urban_urb,
 ## *****************************************************************************
 
 cntable_lum <- load_table(lt_con, "management", "cntable_lum")
+cntable_lum[cntable_lum$name == "WATR", c("cn_a", "cn_b", "cn_c", "cn_d")] <- 98
 
 table_constraint <- "
   index BIGINT PRIMARY KEY,
@@ -1104,6 +1105,7 @@ table_constraint <- "
 "
 
 write_in_table(pl_con, "management", "cntable_lum", cntable_lum,
+               overwrite = TRUE,
                table_constraint = table_constraint)
 
 ### H.10 management.landuse_properties -----
